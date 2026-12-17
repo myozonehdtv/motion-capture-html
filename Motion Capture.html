@@ -1,0 +1,2200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Motion Capture</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+    html, body {
+      font-family: 'Inter', sans-serif;
+      background-color: #090d16;
+      color: #f8fafc;
+      overflow: hidden;
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100dvh;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+    }
+
+    #camera-box {
+      position: fixed;
+      right: max(12px, env(safe-area-inset-right));
+      bottom: max(12px, env(safe-area-inset-bottom));
+      width: clamp(132px, 24vw, 220px);
+      aspect-ratio: 4 / 3;
+      z-index: 20;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      background: rgba(15, 23, 42, 0.9);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      transition: width 0.2s ease;
+    }
+
+    @media (max-width: 639px) and (orientation: landscape) {
+      #camera-box {
+        width: clamp(112px, 22vw, 156px);
+      }
+    }
+
+    #video-el, #skeleton-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+    }
+
+    #skeleton-canvas {
+      pointer-events: none;
+    }
+
+    .custom-scroll::-webkit-scrollbar {
+      width: 4px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.4);
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background: rgba(56, 189, 248, 0.4);
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <!-- Головна панель статусу та базового керування -->
+  <div
+    id="main-hud"
+    class="fixed top-3 left-3 right-3 sm:right-auto sm:w-[23.5rem] max-w-[calc(100vw-1.5rem)] z-20 rounded-2xl bg-slate-900/85 backdrop-blur-md border border-slate-700/70 p-3 shadow-2xl"
+    style="top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left));"
+  >
+    <div class="flex items-center justify-between gap-2 mb-1.5">
+      <div class="flex items-center gap-2 min-w-0">
+        <span id="status-dot" class="w-2.5 h-2.5 shrink-0 rounded-full bg-amber-400 animate-pulse"></span>
+        <h1 id="app-title" class="text-sm font-semibold tracking-tight text-white truncate">
+          Motion Capture
+        </h1>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <select
+          id="lang-select"
+          aria-label="Language"
+          class="text-[11px] font-medium px-1.5 py-0.5 rounded-md bg-slate-800 text-slate-200 border border-slate-700 focus:outline-none focus:border-sky-400 cursor-pointer"
+        >
+          <option value="en" selected>EN</option>
+          <option value="uk">UA</option>
+          <option value="es">ES</option>
+          <option value="pt">PT</option>
+          <option value="de">DE</option>
+          <option value="pl">PL</option>
+        </select>
+        <span id="energy-badge" class="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-800 text-fuchsia-400 border border-slate-700" title="Motion speed">
+          ⚡ 0%
+        </span>
+        <span id="fps-badge" class="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-800 text-sky-400 border border-slate-700">
+          0 FPS
+        </span>
+      </div>
+    </div>
+
+    <p id="status-text" class="text-xs text-slate-300 leading-snug mb-2.5">
+      Loading MediaPipe models (Pose + Hands)...
+    </p>
+
+    <div class="flex flex-wrap items-center gap-1.5">
+      <button
+        id="btn-toggle-cam"
+        type="button"
+        class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-sky-500 hover:bg-sky-400 active:scale-[0.98] text-slate-950 transition"
+      >
+        Camera
+      </button>
+      <button
+        id="btn-reset-view"
+        type="button"
+        class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-slate-200 border border-slate-600 transition"
+      >
+        View
+      </button>
+      <button
+        id="btn-toggle-fx-panel"
+        type="button"
+        class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600/90 hover:bg-indigo-500 active:scale-[0.98] text-white border border-indigo-400/40 transition ml-auto"
+      >
+        Settings ▸
+      </button>
+    </div>
+  </div>
+
+  <!-- Компактна панель налаштувань -->
+  <div
+    id="fx-panel"
+    class="hidden fixed left-3 right-3 sm:left-auto sm:right-3 sm:w-64 max-h-[58dvh] overflow-y-auto custom-scroll z-20 rounded-xl bg-slate-900/90 backdrop-blur-md border border-slate-700/80 p-2.5 shadow-2xl space-y-2.5"
+    style="top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right));"
+  >
+    <!-- 1. Реактивне оточення -->
+    <div class="space-y-1.5">
+      <div class="flex items-center justify-between">
+        <span id="sec-env" class="text-[11px] font-semibold uppercase tracking-wider text-sky-400">1. Reactive Environment</span>
+        <span id="gravity-readout" class="text-[10px] font-mono text-slate-400">G: -9.8</span>
+      </div>
+      <div class="grid grid-cols-2 gap-1">
+        <button id="btn-reactive-env" type="button" class="px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700 transition text-left truncate">
+          ○ Light/Grav: OFF
+        </button>
+        <button id="btn-reactive-audio" type="button" class="px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700 transition text-left truncate">
+          ♪ Beat: OFF
+        </button>
+      </div>
+      <div class="w-full h-1 bg-slate-800 rounded-full overflow-hidden">
+        <div id="energy-bar" class="h-full w-0 bg-gradient-to-r from-sky-400 via-fuchsia-500 to-amber-400 transition-all duration-75"></div>
+      </div>
+    </div>
+
+    <!-- 2. Кастомні шейдери тіла -->
+    <div class="space-y-1 pt-2 border-t border-slate-800">
+      <span id="sec-shader" class="text-[11px] font-semibold uppercase tracking-wider text-fuchsia-400 block">2. Body Shader</span>
+      <div class="grid grid-cols-2 gap-1" id="shader-buttons">
+        <button data-shader="standard" type="button" class="shader-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-sky-500 text-slate-950 transition truncate">
+          Standard
+        </button>
+        <button data-shader="comic" type="button" class="shader-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition truncate">
+          Comic
+        </button>
+        <button data-shader="matrix" type="button" class="shader-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition truncate">
+          Matrix
+        </button>
+        <button data-shader="liquid" type="button" class="shader-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition truncate">
+          Liquid Metal
+        </button>
+      </div>
+    </div>
+
+    <!-- 3. Ефекти з частинок -->
+    <div class="space-y-1 pt-2 border-t border-slate-800">
+      <span id="sec-particles" class="text-[11px] font-semibold uppercase tracking-wider text-amber-400 block">3. Particle Body</span>
+      <div class="grid grid-cols-3 gap-1" id="particle-buttons">
+        <button data-particles="off" type="button" class="particle-btn px-1.5 py-1 rounded-lg text-[11px] font-medium bg-sky-500 text-slate-950 transition truncate">
+          Off
+        </button>
+        <button data-particles="neon" type="button" class="particle-btn px-1.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition truncate">
+          Neon
+        </button>
+        <button data-particles="fire" type="button" class="particle-btn px-1.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition truncate">
+          Fire
+        </button>
+      </div>
+    </div>
+
+    <!-- 4. Фізика та інтерактивні об'єкти -->
+    <div class="space-y-1 pt-2 border-t border-slate-800">
+      <div class="flex items-center justify-between gap-1">
+        <span id="sec-physics" class="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 truncate">4. Physics (Balls/Cubes)</span>
+        <span id="hit-counter" class="text-[10px] font-mono text-emerald-300 shrink-0">Hits: 0</span>
+      </div>
+      <div class="flex items-center gap-1">
+        <button id="btn-spawn-ball" type="button" class="flex-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition truncate">
+          + Ball
+        </button>
+        <button id="btn-spawn-cube" type="button" class="flex-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition truncate">
+          + Cube
+        </button>
+        <button id="btn-clear-props" type="button" class="px-2 py-1 rounded-lg text-[11px] font-medium bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-700/50 transition shrink-0" title="Clear all">
+          ✕
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div
+    id="message-banner"
+    class="hidden fixed left-3 right-3 sm:right-auto sm:w-96 max-w-[calc(100vw-1.5rem)] z-30 rounded-xl bg-rose-950/90 border border-rose-500/50 text-rose-100 px-3.5 py-2.5 text-xs shadow-xl"
+    style="bottom: max(12px, env(safe-area-inset-bottom)); left: max(12px, env(safe-area-inset-left));"
+  ></div>
+
+  <div id="camera-box">
+    <video id="video-el" autoplay playsinline muted></video>
+    <canvas id="skeleton-canvas"></canvas>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/",
+        "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import {
+      PoseLandmarker,
+      HandLandmarker,
+      FilesetResolver
+    } from '@mediapipe/tasks-vision';
+
+    const TRANSLATIONS = {
+      en: {
+        title: 'Motion Capture',
+        loadingModels: 'Loading MediaPipe models (Pose + Hands)...',
+        modelsUnavailable: 'Tracking models unavailable — check connection or enable camera.',
+        camConnected: 'Camera connected. Step in front of the camera.',
+        camUnavailable: 'Camera is unavailable in this browser context.',
+        camFallback: 'Camera not started — click Camera to start.',
+        camError: 'Failed to open camera.',
+        trackingActive: (n) => `Tracking active (hands: ${n}).`,
+        handDetected: (n) => `Hand detected (${n}) — finger tracking enabled.`,
+        btnCam: 'Camera',
+        btnView: 'View',
+        btnSettingsOpen: 'Settings ▸',
+        btnSettingsClose: 'Settings ▾',
+        secEnv: '1. Reactive Environment',
+        envOff: '○ Light/Grav: OFF',
+        envOn: '● Light/Grav: ON',
+        audioOff: '♪ Beat: OFF',
+        audioOn: '♪ Beat: ON',
+        secShader: '2. Body Shader',
+        shaderStandard: 'Standard',
+        shaderComic: 'Comic',
+        shaderMatrix: 'Matrix',
+        shaderLiquid: 'Liquid Metal',
+        secParticles: '3. Particle Body',
+        particlesOff: 'Off',
+        particlesNeon: 'Neon',
+        particlesFire: 'Fire',
+        secPhysics: '4. Physics (Balls/Cubes)',
+        actionsLabel: (n) => `Hits: ${n}`,
+        spawnBall: '+ Ball',
+        spawnCube: '+ Cube',
+        clearTitle: 'Clear all',
+        energyTitle: 'Motion speed'
+      },
+      uk: {
+        title: 'Motion Capture',
+        loadingModels: 'Завантаження моделей MediaPipe (Pose + Hands)...',
+        modelsUnavailable: 'Моделі трекінгу недоступні — перевірте підключення або камеру.',
+        camConnected: 'Камера підключена. Станьте перед камерою.',
+        camUnavailable: 'Камера недоступна в цьому контексті браузера.',
+        camFallback: 'Камера не запущена — натисніть «Камера».',
+        camError: 'Не вдалося відкрити камеру.',
+        trackingActive: (n) => `Трекінг активний (кистей: ${n}).`,
+        handDetected: (n) => `Виявлено кисть (${n}) — відстеження пальців увімкнено.`,
+        btnCam: 'Камера',
+        btnView: 'Вид',
+        btnSettingsOpen: 'Налаштування ▸',
+        btnSettingsClose: 'Налаштування ▾',
+        secEnv: '1. Реактивне оточення',
+        envOff: '○ Світло/Грав: ВИМК',
+        envOn: '● Світло/Грав: ВКЛ',
+        audioOff: '♪ Муз. біт: ВИМК',
+        audioOn: '♪ Муз. біт: ВКЛ',
+        secShader: '2. Шейдер тіла',
+        shaderStandard: 'Стандарт',
+        shaderComic: 'Комікс',
+        shaderMatrix: 'Матриця',
+        shaderLiquid: 'Рідкий метал',
+        secParticles: '3. Тіло з частинок',
+        particlesOff: 'Вимк',
+        particlesNeon: 'Неон',
+        particlesFire: 'Вогонь',
+        secPhysics: '4. Фізика (м’ячі/куби)',
+        actionsLabel: (n) => `Дій: ${n}`,
+        spawnBall: "+ М'яч",
+        spawnCube: '+ Кубик',
+        clearTitle: 'Прибрати всі',
+        energyTitle: 'Швидкість рухів'
+      },
+      es: {
+        title: 'Motion Capture',
+        loadingModels: 'Cargando modelos de MediaPipe (Pose + Hands)...',
+        modelsUnavailable: 'Modelos no disponibles — revisa la conexión o la cámara.',
+        camConnected: 'Cámara conectada. Ponte frente a la cámara.',
+        camUnavailable: 'La cámara no está disponible en este contexto del navegador.',
+        camFallback: 'Cámara no iniciada — pulsa Cámara para iniciar.',
+        camError: 'No se pudo abrir la cámara.',
+        trackingActive: (n) => `Seguimiento activo (manos: ${n}).`,
+        handDetected: (n) => `Mano detectada (${n}) — seguimiento de dedos activo.`,
+        btnCam: 'Cámara',
+        btnView: 'Vista',
+        btnSettingsOpen: 'Ajustes ▸',
+        btnSettingsClose: 'Ajustes ▾',
+        secEnv: '1. Entorno reactivo',
+        envOff: '○ Luz/Grav: DES',
+        envOn: '● Luz/Grav: ACT',
+        audioOff: '♪ Ritmo: DES',
+        audioOn: '♪ Ritmo: ACT',
+        secShader: '2. Shader corporal',
+        shaderStandard: 'Estándar',
+        shaderComic: 'Cómic',
+        shaderMatrix: 'Matrix',
+        shaderLiquid: 'Metal líquido',
+        secParticles: '3. Cuerpo de partículas',
+        particlesOff: 'Des',
+        particlesNeon: 'Neón',
+        particlesFire: 'Fuego',
+        secPhysics: '4. Física (bolas/cubos)',
+        actionsLabel: (n) => `Golpes: ${n}`,
+        spawnBall: '+ Bola',
+        spawnCube: '+ Cubo',
+        clearTitle: 'Borrar todo',
+        energyTitle: 'Velocidad de movimiento'
+      },
+      pt: {
+        title: 'Motion Capture',
+        loadingModels: 'Carregando modelos MediaPipe (Pose + Hands)...',
+        modelsUnavailable: 'Modelos indisponíveis — verifique a conexão ou a câmera.',
+        camConnected: 'Câmera conectada. Fique em frente à câmera.',
+        camUnavailable: 'A câmera não está disponível neste contexto do navegador.',
+        camFallback: 'Câmera não iniciada — clique em Câmera para iniciar.',
+        camError: 'Falha ao abrir a câmera.',
+        trackingActive: (n) => `Rastreamento ativo (mãos: ${n}).`,
+        handDetected: (n) => `Mão detectada (${n}) — rastreamento de dedos ativado.`,
+        btnCam: 'Câmera',
+        btnView: 'Vista',
+        btnSettingsOpen: 'Ajustes ▸',
+        btnSettingsClose: 'Ajustes ▾',
+        secEnv: '1. Ambiente reativo',
+        envOff: '○ Luz/Grav: DES',
+        envOn: '● Luz/Grav: LIG',
+        audioOff: '♪ Batida: DES',
+        audioOn: '♪ Batida: LIG',
+        secShader: '2. Shader corporal',
+        shaderStandard: 'Padrão',
+        shaderComic: 'Quadrinhos',
+        shaderMatrix: 'Matrix',
+        shaderLiquid: 'Metal líquido',
+        secParticles: '3. Corpo de partículas',
+        particlesOff: 'Des',
+        particlesNeon: 'Neon',
+        particlesFire: 'Fogo',
+        secPhysics: '4. Física (bolas/cubos)',
+        actionsLabel: (n) => `Ações: ${n}`,
+        spawnBall: '+ Bola',
+        spawnCube: '+ Cubo',
+        clearTitle: 'Limpar tudo',
+        energyTitle: 'Velocidade do movimento'
+      },
+      de: {
+        title: 'Motion Capture',
+        loadingModels: 'MediaPipe-Modelle werden geladen (Pose + Hands)...',
+        modelsUnavailable: 'Tracking-Modelle nicht verfügbar — Verbindung oder Kamera prüfen.',
+        camConnected: 'Kamera verbunden. Bitte vor die Kamera stellen.',
+        camUnavailable: 'Kamera in diesem Browserkontext nicht verfügbar.',
+        camFallback: 'Kamera nicht gestartet — auf Kamera klicken.',
+        camError: 'Kamera konnte nicht geöffnet werden.',
+        trackingActive: (n) => `Tracking aktiv (Hände: ${n}).`,
+        handDetected: (n) => `Hand erkannt (${n}) — Finger-Tracking aktiv.`,
+        btnCam: 'Kamera',
+        btnView: 'Ansicht',
+        btnSettingsOpen: 'Einstellungen ▸',
+        btnSettingsClose: 'Einstellungen ▾',
+        secEnv: '1. Reaktive Umgebung',
+        envOff: '○ Licht/Grav: AUS',
+        envOn: '● Licht/Grav: AN',
+        audioOff: '♪ Beat: AUS',
+        audioOn: '♪ Beat: AN',
+        secShader: '2. Körpershader',
+        shaderStandard: 'Standard',
+        shaderComic: 'Comic',
+        shaderMatrix: 'Matrix',
+        shaderLiquid: 'Flüssigmetall',
+        secParticles: '3. Partikelkörper',
+        particlesOff: 'Aus',
+        particlesNeon: 'Neon',
+        particlesFire: 'Feuer',
+        secPhysics: '4. Physik (Bälle/Würfel)',
+        actionsLabel: (n) => `Treffer: ${n}`,
+        spawnBall: '+ Ball',
+        spawnCube: '+ Würfel',
+        clearTitle: 'Alle entfernen',
+        energyTitle: 'Bewegungsgeschwindigkeit'
+      },
+      pl: {
+        title: 'Motion Capture',
+        loadingModels: 'Ładowanie modeli MediaPipe (Pose + Hands)...',
+        modelsUnavailable: 'Modele śledzenia niedostępne — sprawdź połączenie lub kamerę.',
+        camConnected: 'Kamera połączona. Stań przed kamerą.',
+        camUnavailable: 'Kamera jest niedostępna w tym kontekście przeglądarki.',
+        camFallback: 'Kamera nieuruchomiona — kliknij Kamera.',
+        camError: 'Nie udało się otworzyć kamery.',
+        trackingActive: (n) => `Śledzenie aktywne (dłonie: ${n}).`,
+        handDetected: (n) => `Wykryto dłoń (${n}) — śledzenie palców włączone.`,
+        btnCam: 'Kamera',
+        btnView: 'Widok',
+        btnSettingsOpen: 'Ustawienia ▸',
+        btnSettingsClose: 'Ustawienia ▾',
+        secEnv: '1. Reaktywne otoczenie',
+        envOff: '○ Światło/Graw: WYŁ',
+        envOn: '● Światło/Graw: WŁ',
+        audioOff: '♪ Rytm: WYŁ',
+        audioOn: '♪ Rytm: WŁ',
+        secShader: '2. Shader ciała',
+        shaderStandard: 'Standard',
+        shaderComic: 'Komiks',
+        shaderMatrix: 'Matrix',
+        shaderLiquid: 'Płynny metal',
+        secParticles: '3. Ciało z cząstek',
+        particlesOff: 'Wył',
+        particlesNeon: 'Neon',
+        particlesFire: 'Ogień',
+        secPhysics: '4. Fizyka (piłki/sześciany)',
+        actionsLabel: (n) => `Trafienia: ${n}`,
+        spawnBall: '+ Piłka',
+        spawnCube: '+ Sześcian',
+        clearTitle: 'Usuń wszystkie',
+        energyTitle: 'Szybkość ruchów'
+      }
+    };
+
+    let currentLang = 'en';
+    function tr(key, ...args) {
+      const pack = TRANSLATIONS[currentLang] || TRANSLATIONS.en;
+      const val = pack[key];
+      return typeof val === 'function' ? val(...args) : val;
+    }
+
+    const mainHud = document.getElementById('main-hud');
+    const statusDot = document.getElementById('status-dot');
+    const statusText = document.getElementById('status-text');
+    const fpsBadge = document.getElementById('fps-badge');
+    const energyBadge = document.getElementById('energy-badge');
+    const energyBar = document.getElementById('energy-bar');
+    const gravityReadout = document.getElementById('gravity-readout');
+    const hitCounterEl = document.getElementById('hit-counter');
+    const messageBanner = document.getElementById('message-banner');
+    const langSelect = document.getElementById('lang-select');
+
+    const btnToggleCam = document.getElementById('btn-toggle-cam');
+    const btnResetView = document.getElementById('btn-reset-view');
+    const btnToggleFxPanel = document.getElementById('btn-toggle-fx-panel');
+    const fxPanel = document.getElementById('fx-panel');
+
+    const btnReactiveEnv = document.getElementById('btn-reactive-env');
+    const btnReactiveAudio = document.getElementById('btn-reactive-audio');
+    const btnSpawnBall = document.getElementById('btn-spawn-ball');
+    const btnSpawnCube = document.getElementById('btn-spawn-cube');
+    const btnClearProps = document.getElementById('btn-clear-props');
+
+    const videoEl = document.getElementById('video-el');
+    const skeletonCanvas = document.getElementById('skeleton-canvas');
+    const skeletonCtx = skeletonCanvas.getContext('2d');
+
+    let hasLivePose = false;
+    let lastLiveTime = 0;
+    let smoothedPose = null;
+    let lastStatusKey = 'loadingModels';
+    let lastStatusArgs = [];
+
+    const fxState = {
+      reactiveEnv: false,
+      reactiveAudio: false,
+      shaderMode: 'standard',
+      particleMode: 'off',
+      motionEnergy: 0,
+      leftHandSpeed: 0,
+      rightHandSpeed: 0,
+      gravityY: -9.8,
+      hits: 0
+    };
+
+    let fxPanelOpen = false;
+
+    function showBanner(msg) {
+      messageBanner.textContent = msg;
+      messageBanner.classList.remove('hidden');
+    }
+
+    function hideBanner() {
+      messageBanner.classList.add('hidden');
+    }
+
+    function setStatus(state, keyOrText, ...args) {
+      if (TRANSLATIONS.en[keyOrText] !== undefined) {
+        lastStatusKey = keyOrText;
+        lastStatusArgs = args;
+        statusText.textContent = tr(keyOrText, ...args);
+      } else {
+        lastStatusKey = null;
+        statusText.textContent = keyOrText;
+      }
+
+      statusDot.className = 'w-2.5 h-2.5 shrink-0 rounded-full ';
+      if (state === 'active') {
+        statusDot.className += 'bg-emerald-400';
+      } else if (state === 'idle') {
+        statusDot.className += 'bg-sky-400';
+      } else {
+        statusDot.className += 'bg-amber-400 animate-pulse';
+      }
+    }
+
+    function positionFxPanelResponsive() {
+      const isDesktop = window.innerWidth >= 640;
+      const safeTop = Math.max(12, window.visualViewport ? window.visualViewport.offsetTop + 12 : 12);
+      if (isDesktop) {
+        fxPanel.style.top = `${safeTop}px`;
+        fxPanel.style.left = 'auto';
+        fxPanel.style.right = '12px';
+      } else {
+        const hudRect = mainHud.getBoundingClientRect();
+        fxPanel.style.top = `${Math.round(hudRect.bottom + 8)}px`;
+        fxPanel.style.left = '12px';
+        fxPanel.style.right = '12px';
+      }
+    }
+
+    function applyLanguage(lang) {
+      const supported = ['en', 'uk', 'es', 'pt', 'de', 'pl'];
+      currentLang = supported.includes(lang) ? lang : 'en';
+      document.documentElement.lang = currentLang;
+      document.title = tr('title');
+
+      document.getElementById('app-title').textContent = tr('title');
+      energyBadge.title = tr('energyTitle');
+      btnToggleCam.textContent = tr('btnCam');
+      btnResetView.textContent = tr('btnView');
+      btnToggleFxPanel.textContent = fxPanelOpen ? tr('btnSettingsClose') : tr('btnSettingsOpen');
+
+      document.getElementById('sec-env').textContent = tr('secEnv');
+      btnReactiveEnv.textContent = fxState.reactiveEnv ? tr('envOn') : tr('envOff');
+      btnReactiveAudio.textContent = fxState.reactiveAudio ? tr('audioOn') : tr('audioOff');
+
+      document.getElementById('sec-shader').textContent = tr('secShader');
+      const shaderLabels = {
+        standard: tr('shaderStandard'),
+        comic: tr('shaderComic'),
+        matrix: tr('shaderMatrix'),
+        liquid: tr('shaderLiquid')
+      };
+      document.querySelectorAll('.shader-btn').forEach((btn) => {
+        if (shaderLabels[btn.dataset.shader]) {
+          btn.textContent = shaderLabels[btn.dataset.shader];
+        }
+      });
+
+      document.getElementById('sec-particles').textContent = tr('secParticles');
+      const particleLabels = {
+        off: tr('particlesOff'),
+        neon: tr('particlesNeon'),
+        fire: tr('particlesFire')
+      };
+      document.querySelectorAll('.particle-btn').forEach((btn) => {
+        if (particleLabels[btn.dataset.particles]) {
+          btn.textContent = particleLabels[btn.dataset.particles];
+        }
+      });
+
+      document.getElementById('sec-physics').textContent = tr('secPhysics');
+      hitCounterEl.textContent = tr('actionsLabel', fxState.hits);
+      btnSpawnBall.textContent = tr('spawnBall');
+      btnSpawnCube.textContent = tr('spawnCube');
+      btnClearProps.title = tr('clearTitle');
+
+      if (lastStatusKey) {
+        statusText.textContent = tr(lastStatusKey, ...lastStatusArgs);
+      }
+      positionFxPanelResponsive();
+    }
+
+    langSelect.addEventListener('change', (e) => {
+      applyLanguage(e.target.value);
+    });
+
+    btnToggleFxPanel.addEventListener('click', () => {
+      fxPanelOpen = !fxPanelOpen;
+      fxPanel.classList.toggle('hidden', !fxPanelOpen);
+      btnToggleFxPanel.textContent = fxPanelOpen ? tr('btnSettingsClose') : tr('btnSettingsOpen');
+      positionFxPanelResponsive();
+    });
+
+    // 1. Сцена Three.js
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x090d16);
+    scene.fog = new THREE.FogExp2(0x090d16, 0.04);
+
+    const camera3D = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    const defaultCamPos = new THREE.Vector3(0, 1.3, 3.5);
+    const defaultCamTarget = new THREE.Vector3(0, 1.0, 0);
+    camera3D.position.copy(defaultCamPos);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera3D, renderer.domElement);
+    controls.target.copy(defaultCamTarget);
+    controls.enableDamping = true;
+    controls.update();
+
+    function updateResponsiveLayout() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      camera3D.aspect = w / Math.max(1, h);
+      camera3D.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+      const isPortrait = h > w;
+      const distanceScale = isPortrait ? Math.min(1.45, Math.max(1.05, (w / Math.max(1, h)) * 1.9)) : 1.0;
+      const targetDist = 3.5 * distanceScale;
+      const dir = new THREE.Vector3().subVectors(camera3D.position, controls.target);
+      if (dir.lengthSq() > 1e-5) {
+        dir.normalize().multiplyScalar(targetDist);
+        camera3D.position.copy(controls.target).add(dir);
+      }
+      positionFxPanelResponsive();
+    }
+
+    scene.add(new THREE.HemisphereLight(0xbae6fd, 0x1e293b, 1.15));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.0);
+    keyLight.position.set(2.5, 4.5, 3.5);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.0);
+    rimLight.position.set(-2.5, 2.0, -2.5);
+    scene.add(rimLight);
+
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(7, 48),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.8, metalness: 0.1 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    const grid = new THREE.GridHelper(10, 20, 0x38bdf8, 0x1e293b);
+    grid.position.y = 0.002;
+    scene.add(grid);
+
+    const arenaRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.35,
+      side: THREE.DoubleSide
+    });
+    const arenaRing = new THREE.Mesh(new THREE.RingGeometry(1.45, 1.5, 64), arenaRingMat);
+    arenaRing.rotation.x = -Math.PI / 2;
+    arenaRing.position.y = 0.004;
+    scene.add(arenaRing);
+
+    const SAFE_THROW_RADIUS = 1.25;
+    const safeZoneLineGeo = new THREE.BufferGeometry();
+    const safeZoneSegments = 64;
+    const safeZonePts = [];
+    for (let i = 0; i <= safeZoneSegments; i++) {
+      const a = (i / safeZoneSegments) * Math.PI * 2;
+      safeZonePts.push(new THREE.Vector3(Math.cos(a) * SAFE_THROW_RADIUS, 0.006, Math.sin(a) * SAFE_THROW_RADIUS));
+    }
+    safeZoneLineGeo.setFromPoints(safeZonePts);
+    const safeZoneLine = new THREE.Line(
+      safeZoneLineGeo,
+      new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.45 })
+    );
+    scene.add(safeZoneLine);
+
+    const bgDustCount = 450;
+    const bgDustPositions = new Float32Array(bgDustCount * 3);
+    for (let i = 0; i < bgDustCount; i++) {
+      bgDustPositions[i * 3] = (Math.random() - 0.5) * 9;
+      bgDustPositions[i * 3 + 1] = Math.random() * 4.2;
+      bgDustPositions[i * 3 + 2] = (Math.random() - 0.5) * 9;
+    }
+    const bgDustGeo = new THREE.BufferGeometry();
+    bgDustGeo.setAttribute('position', new THREE.BufferAttribute(bgDustPositions, 3));
+    const bgDustMat = new THREE.PointsMaterial({
+      color: 0x38bdf8,
+      size: 0.03,
+      transparent: true,
+      opacity: 0.45
+    });
+    const bgDustPoints = new THREE.Points(bgDustGeo, bgDustMat);
+    scene.add(bgDustPoints);
+
+    // 2. Кастомні GLSL-шейдери
+    const sharedShaderUniforms = {
+      uTime: { value: 0 },
+      uEnergy: { value: 0 }
+    };
+
+    function createCustomShaderMaterial(mode, baseHex) {
+      const baseColor = new THREE.Color(baseHex);
+
+      if (mode === 'comic') {
+        return new THREE.ShaderMaterial({
+          uniforms: {
+            uColor: { value: baseColor },
+            uLightDir: { value: new THREE.Vector3(0.5, 0.8, 0.6).normalize() },
+            uRimColor: { value: new THREE.Color(0xffffff) }
+          },
+          vertexShader: `
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            void main() {
+              vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+              vNormal = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mvPos.xyz);
+              gl_Position = projectionMatrix * mvPos;
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uColor;
+            uniform vec3 uLightDir;
+            uniform vec3 uRimColor;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            void main() {
+              vec3 n = normalize(vNormal);
+              float ndl = dot(n, normalize(uLightDir));
+              float toon = ndl > 0.65 ? 1.0 : (ndl > 0.2 ? 0.68 : 0.36);
+              float fresnel = pow(1.0 - max(dot(n, normalize(vViewDir)), 0.0), 3.0);
+              float inkOutline = step(0.68, fresnel);
+              vec3 col = mix(uColor * toon, uRimColor * 0.85, fresnel * 0.35);
+              col = mix(col, vec3(0.03, 0.04, 0.08), inkOutline);
+              gl_FragColor = vec4(col, 1.0);
+            }
+          `
+        });
+      }
+
+      if (mode === 'matrix') {
+        return new THREE.ShaderMaterial({
+          uniforms: {
+            uTime: sharedShaderUniforms.uTime,
+            uEnergy: sharedShaderUniforms.uEnergy,
+            uTint: { value: baseColor }
+          },
+          vertexShader: `
+            varying vec3 vNormal;
+            varying vec3 vLocalPos;
+            varying vec3 vViewDir;
+            void main() {
+              vLocalPos = position;
+              vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+              vNormal = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mvPos.xyz);
+              gl_Position = projectionMatrix * mvPos;
+            }
+          `,
+          fragmentShader: `
+            uniform float uTime;
+            uniform float uEnergy;
+            varying vec3 vNormal;
+            varying vec3 vLocalPos;
+            varying vec3 vViewDir;
+            void main() {
+              float speed = 4.5 + uEnergy * 8.0;
+              float stream = fract(vLocalPos.y * 6.5 - uTime * speed);
+              float glyph = step(0.35, fract(sin(floor(vLocalPos.y * 28.0 - uTime * speed * 3.0) * 12.9898 + floor(vLocalPos.x * 24.0) * 78.233) * 43758.5453));
+              float trail = pow(stream, 2.2) * (0.4 + 0.6 * glyph);
+              float rim = pow(1.0 - max(dot(normalize(vNormal), normalize(vViewDir)), 0.0), 2.2);
+              vec3 matrixGreen = vec3(0.06, 0.95, 0.38) * (0.25 + trail * 1.35) + vec3(0.5, 1.0, 0.65) * rim * 0.5;
+              gl_FragColor = vec4(matrixGreen, 1.0);
+            }
+          `
+        });
+      }
+
+      if (mode === 'liquid') {
+        return new THREE.ShaderMaterial({
+          uniforms: {
+            uTime: sharedShaderUniforms.uTime,
+            uEnergy: sharedShaderUniforms.uEnergy
+          },
+          vertexShader: `
+            uniform float uTime;
+            uniform float uEnergy;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            varying float vRipple;
+            void main() {
+              float amp = 0.008 + uEnergy * 0.018;
+              float ripple = sin(position.y * 26.0 + uTime * 6.0) * cos(position.x * 22.0 - uTime * 5.0);
+              vec3 displaced = position + normal * (ripple * amp);
+              vRipple = ripple;
+              vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
+              vNormal = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mvPos.xyz);
+              gl_Position = projectionMatrix * mvPos;
+            }
+          `,
+          fragmentShader: `
+            uniform float uTime;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            varying float vRipple;
+            void main() {
+              vec3 n = normalize(vNormal + vec3(vRipple * 0.25));
+              vec3 v = normalize(vViewDir);
+              vec3 r = reflect(-v, n);
+              float m = 0.5 + 0.5 * sin(r.x * 4.0 + r.y * 5.0 + uTime * 1.5);
+              vec3 darkChrome = vec3(0.10, 0.14, 0.22);
+              vec3 brightChrome = vec3(0.85, 0.94, 1.0);
+              vec3 irid = vec3(0.45 + 0.35 * sin(uTime + r.y * 3.0), 0.75, 0.95);
+              vec3 col = mix(darkChrome, brightChrome, m) * mix(vec3(1.0), irid, 0.45);
+              gl_FragColor = vec4(col, 1.0);
+            }
+          `
+        });
+      }
+
+      return null;
+    }
+
+    // 3. Цільна 3D-модель персонажа
+    const matArmor = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.28, metalness: 0.5 });
+    const matDark = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.55 });
+    const matAccent = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.3, metalness: 0.3 });
+    const matBody = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.38, metalness: 0.15 });
+
+    const allBodyMeshes = [];
+    function registerBodyMesh(mesh, role) {
+      mesh.userData.role = role;
+      allBodyMeshes.push(mesh);
+      return mesh;
+    }
+
+    const avatarRoot = new THREE.Group();
+    scene.add(avatarRoot);
+
+    function makeJoint(radius, mat = matDark, role = 'dark') {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(radius, 18, 18), mat);
+      m.castShadow = true;
+      registerBodyMesh(m, role);
+      avatarRoot.add(m);
+      return m;
+    }
+
+    function makeSegment(topR, botR, baseLen, mat = matBody, role = 'body') {
+      const geo = new THREE.CylinderGeometry(topR, botR, baseLen, 18);
+      geo.translate(0, -baseLen / 2, 0);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData.baseLen = baseLen;
+      registerBodyMesh(mesh, role);
+      avatarRoot.add(mesh);
+      return mesh;
+    }
+
+    function alignSegment(seg, jointStart, startVec, endVec) {
+      jointStart.position.copy(startVec);
+      seg.position.copy(startVec);
+      const diff = new THREE.Vector3().subVectors(endVec, startVec);
+      const len = diff.length();
+      if (len > 1e-5) {
+        const dir = diff.clone().normalize();
+        seg.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir);
+        seg.scale.y = len / (seg.userData.baseLen || 1);
+      }
+    }
+
+    const headGroup = new THREE.Group();
+    avatarRoot.add(headGroup);
+
+    const skull = registerBodyMesh(new THREE.Mesh(new THREE.SphereGeometry(0.13, 24, 24), matBody), 'body');
+    skull.scale.set(0.92, 1.12, 1.02);
+    skull.castShadow = true;
+    headGroup.add(skull);
+
+    const visor = registerBodyMesh(new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.05, 0.08), matDark), 'dark');
+    visor.position.set(0, 0.015, 0.095);
+    headGroup.add(visor);
+
+    const eyeL = registerBodyMesh(new THREE.Mesh(new THREE.SphereGeometry(0.017, 12, 12), matAccent), 'accent');
+    eyeL.position.set(-0.045, 0.015, 0.132);
+    const eyeR = registerBodyMesh(new THREE.Mesh(new THREE.SphereGeometry(0.017, 12, 12), matAccent), 'accent');
+    eyeR.position.set(0.045, 0.015, 0.132);
+    headGroup.add(eyeL, eyeR);
+
+    const torsoGroup = new THREE.Group();
+    avatarRoot.add(torsoGroup);
+
+    const chestMesh = registerBodyMesh(new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.38, 20), matArmor), 'armor');
+    chestMesh.scale.set(1.15, 1, 0.68);
+    chestMesh.castShadow = true;
+    torsoGroup.add(chestMesh);
+
+    const spineMesh = registerBodyMesh(new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.44, 14), matDark), 'dark');
+    spineMesh.castShadow = true;
+    avatarRoot.add(spineMesh);
+
+    const pelvisGroup = new THREE.Group();
+    avatarRoot.add(pelvisGroup);
+    const pelvisMesh = registerBodyMesh(new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.12, 0.15, 20), matDark), 'dark');
+    pelvisMesh.scale.set(1.15, 1, 0.72);
+    pelvisMesh.castShadow = true;
+    pelvisGroup.add(pelvisMesh);
+
+    function createLimb(rTop, rBot, len, mat, jointR, segRole) {
+      return {
+        joint: makeJoint(jointR, matDark, 'dark'),
+        seg: makeSegment(rTop, rBot, len, mat, segRole)
+      };
+    }
+
+    const lUpperArm = createLimb(0.052, 0.044, 0.30, matBody, 0.052, 'body');
+    const rUpperArm = createLimb(0.052, 0.044, 0.30, matBody, 0.052, 'body');
+    const lForeArm = createLimb(0.044, 0.035, 0.27, matArmor, 0.042, 'armor');
+    const rForeArm = createLimb(0.044, 0.035, 0.27, matArmor, 0.042, 'armor');
+
+    const lThigh = createLimb(0.072, 0.055, 0.42, matBody, 0.06, 'body');
+    const rThigh = createLimb(0.072, 0.055, 0.42, matBody, 0.06, 'body');
+    const lShin = createLimb(0.054, 0.04, 0.41, matArmor, 0.048, 'armor');
+    const rShin = createLimb(0.054, 0.04, 0.41, matArmor, 0.048, 'armor');
+
+    function createFoot() {
+      const joint = makeJoint(0.04, matDark, 'dark');
+      const mesh = registerBodyMesh(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.05, 0.22), matArmor), 'armor');
+      mesh.castShadow = true;
+      avatarRoot.add(mesh);
+      return { joint, mesh };
+    }
+    const lFoot = createFoot();
+    const rFoot = createFoot();
+
+    function createHand() {
+      const palmJoint = makeJoint(0.036, matAccent, 'accent');
+      const palmMesh = registerBodyMesh(new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.028, 0.095), matArmor), 'armor');
+      palmMesh.castShadow = true;
+      avatarRoot.add(palmMesh);
+
+      const palmBasePlate = registerBodyMesh(new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.018, 0.045), matDark), 'dark');
+      palmBasePlate.castShadow = true;
+      avatarRoot.add(palmBasePlate);
+
+      const knuckles = [];
+      const fingers = [];
+      const fingerSpecs = [
+        { len: 0.024, rTop: 0.0095, rBot: 0.0075 },
+        { len: 0.031, rTop: 0.0088, rBot: 0.0068 },
+        { len: 0.034, rTop: 0.0092, rBot: 0.0070 },
+        { len: 0.031, rTop: 0.0086, rBot: 0.0066 },
+        { len: 0.025, rTop: 0.0078, rBot: 0.0058 }
+      ];
+
+      for (let f = 0; f < 5; f++) {
+        const spec = fingerSpecs[f];
+        knuckles.push(makeJoint(0.0105, matArmor, 'armor'));
+        const phalanges = [];
+        for (let p = 0; p < 3; p++) {
+          const scaleP = p === 0 ? 1.0 : (p === 1 ? 0.82 : 0.65);
+          phalanges.push({
+            joint: makeJoint(0.0085 * scaleP, matDark, 'dark'),
+            seg: makeSegment(
+              spec.rTop * scaleP,
+              spec.rBot * scaleP,
+              spec.len * scaleP,
+              p === 2 ? matAccent : matBody,
+              p === 2 ? 'accent' : 'body'
+            )
+          });
+        }
+        fingers.push(phalanges);
+      }
+      return { palmJoint, palmMesh, palmBasePlate, knuckles, fingers };
+    }
+
+    const lHand = createHand();
+    const rHand = createHand();
+
+    function applyShaderMode(mode) {
+      fxState.shaderMode = mode;
+      const roleBaseMap = {
+        armor: 0x38bdf8,
+        dark: 0x1e293b,
+        accent: 0xf472b6,
+        body: 0xe2e8f0
+      };
+      const defaultMatMap = {
+        armor: matArmor,
+        dark: matDark,
+        accent: matAccent,
+        body: matBody
+      };
+
+      const customMats = mode === 'standard'
+        ? null
+        : {
+            armor: createCustomShaderMaterial(mode, roleBaseMap.armor),
+            dark: createCustomShaderMaterial(mode, roleBaseMap.dark),
+            accent: createCustomShaderMaterial(mode, roleBaseMap.accent),
+            body: createCustomShaderMaterial(mode, roleBaseMap.body)
+          };
+
+      for (const mesh of allBodyMeshes) {
+        const role = mesh.userData.role || 'body';
+        mesh.material = customMats ? customMats[role] : defaultMatMap[role];
+      }
+
+      document.querySelectorAll('.shader-btn').forEach((btn) => {
+        const active = btn.dataset.shader === mode;
+        btn.className = active
+          ? 'shader-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-sky-500 text-slate-950 transition truncate'
+          : 'shader-btn px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition truncate';
+      });
+    }
+
+    document.querySelectorAll('.shader-btn').forEach((btn) => {
+      btn.addEventListener('click', () => applyShaderMode(btn.dataset.shader));
+    });
+
+    // 4. Частинки тіла
+    const PARTICLE_COUNT = 2600;
+    const pPositions = new Float32Array(PARTICLE_COUNT * 3);
+    const pVelocities = new Float32Array(PARTICLE_COUNT * 3);
+    const pColors = new Float32Array(PARTICLE_COUNT * 3);
+    const pAnchorBoneA = new Uint8Array(PARTICLE_COUNT);
+    const pAnchorBoneB = new Uint8Array(PARTICLE_COUNT);
+    const pLerpT = new Float32Array(PARTICLE_COUNT);
+    const pRadialOffset = new Float32Array(PARTICLE_COUNT * 3);
+
+    const BODY_SEGMENTS_FOR_PARTICLES = [
+      [0, 11], [11, 12], [11, 23], [12, 24], [23, 24],
+      [11, 13], [13, 15], [12, 14], [14, 16],
+      [23, 25], [25, 27], [24, 26], [26, 28]
+    ];
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const seg = BODY_SEGMENTS_FOR_PARTICLES[i % BODY_SEGMENTS_FOR_PARTICLES.length];
+      pAnchorBoneA[i] = seg[0];
+      pAnchorBoneB[i] = seg[1];
+      pLerpT[i] = Math.random();
+
+      const theta = Math.random() * Math.PI * 2;
+      const r = 0.015 + Math.random() * 0.085;
+      pRadialOffset[i * 3] = Math.cos(theta) * r;
+      pRadialOffset[i * 3 + 1] = (Math.random() - 0.5) * 0.08;
+      pRadialOffset[i * 3 + 2] = Math.sin(theta) * r;
+
+      pPositions[i * 3] = 0;
+      pPositions[i * 3 + 1] = 1.0;
+      pPositions[i * 3 + 2] = 0;
+    }
+
+    const bodyParticlesGeo = new THREE.BufferGeometry();
+    bodyParticlesGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+    bodyParticlesGeo.setAttribute('color', new THREE.BufferAttribute(pColors, 3));
+
+    const bodyParticlesMat = new THREE.PointsMaterial({
+      size: 0.032,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+
+    const bodyParticles = new THREE.Points(bodyParticlesGeo, bodyParticlesMat);
+    bodyParticles.visible = false;
+    scene.add(bodyParticles);
+
+    function setParticleMode(mode) {
+      fxState.particleMode = mode;
+      const isParticles = mode !== 'off';
+      bodyParticles.visible = isParticles;
+      avatarRoot.visible = !isParticles;
+
+      if (mode === 'neon') {
+        bodyParticlesMat.size = 0.032;
+        const c1 = new THREE.Color(0x22d3ee);
+        const c2 = new THREE.Color(0xf472b6);
+        const c3 = new THREE.Color(0xa78bfa);
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+          const mixCol = i % 3 === 0 ? c1 : (i % 3 === 1 ? c2 : c3);
+          pColors[i * 3] = mixCol.r;
+          pColors[i * 3 + 1] = mixCol.g;
+          pColors[i * 3 + 2] = mixCol.b;
+        }
+      } else if (mode === 'fire') {
+        bodyParticlesMat.size = 0.042;
+        const hot = new THREE.Color(0xfef08a);
+        const mid = new THREE.Color(0xf97316);
+        const deep = new THREE.Color(0xef4444);
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+          const r = Math.random();
+          const c = r > 0.7 ? hot : (r > 0.3 ? mid : deep);
+          pColors[i * 3] = c.r;
+          pColors[i * 3 + 1] = c.g;
+          pColors[i * 3 + 2] = c.b;
+        }
+      }
+      bodyParticlesGeo.getAttribute('color').needsUpdate = true;
+
+      document.querySelectorAll('.particle-btn').forEach((btn) => {
+        const active = btn.dataset.particles === mode;
+        btn.className = active
+          ? 'particle-btn px-1.5 py-1 rounded-lg text-[11px] font-medium bg-sky-500 text-slate-950 transition truncate'
+          : 'particle-btn px-1.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition truncate';
+      });
+    }
+
+    document.querySelectorAll('.particle-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setParticleMode(btn.dataset.particles));
+    });
+
+    function updateBodyParticles(pts, dt, elapsed) {
+      if (fxState.particleMode === 'off' || !pts || pts.length < 33) return;
+
+      const posAttr = bodyParticlesGeo.getAttribute('position');
+      const arr = posAttr.array;
+
+      const lHandPos = pts[15];
+      const rHandPos = pts[16];
+      const lFast = fxState.leftHandSpeed > 1.35;
+      const rFast = fxState.rightHandSpeed > 1.35;
+      const burstStrength = Math.max(0, (fxState.motionEnergy - 0.25) * 2.2);
+
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const i3 = i * 3;
+        const a = pts[pAnchorBoneA[i]];
+        const b = pts[pAnchorBoneB[i]];
+        const t = pLerpT[i];
+
+        const tx = a.x + (b.x - a.x) * t + pRadialOffset[i3] + Math.sin(elapsed * 5 + i) * 0.008;
+        const ty = a.y + (b.y - a.y) * t + pRadialOffset[i3 + 1] + (fxState.particleMode === 'fire' ? Math.abs(Math.sin(elapsed * 6 + i)) * 0.04 : 0);
+        const tz = a.z + (b.z - a.z) * t + pRadialOffset[i3 + 2];
+
+        let px = arr[i3];
+        let py = arr[i3 + 1];
+        let pz = arr[i3 + 2];
+
+        const dxL = px - lHandPos.x;
+        const dyL = py - lHandPos.y;
+        const dzL = pz - lHandPos.z;
+        const d2L = dxL * dxL + dyL * dyL + dzL * dzL;
+
+        if (lFast && d2L < 0.22) {
+          const inv = 1 / Math.sqrt(Math.max(0.002, d2L));
+          pVelocities[i3] += dxL * inv * fxState.leftHandSpeed * 1.4;
+          pVelocities[i3 + 1] += dyL * inv * fxState.leftHandSpeed * 1.4 + 0.5;
+          pVelocities[i3 + 2] += dzL * inv * fxState.leftHandSpeed * 1.4;
+        }
+
+        const dxR = px - rHandPos.x;
+        const dyR = py - rHandPos.y;
+        const dzR = pz - rHandPos.z;
+        const d2R = dxR * dxR + dyR * dyR + dzR * dzR;
+
+        if (rFast && d2R < 0.22) {
+          const inv = 1 / Math.sqrt(Math.max(0.002, d2R));
+          pVelocities[i3] += dxR * inv * fxState.rightHandSpeed * 1.4;
+          pVelocities[i3 + 1] += dyR * inv * fxState.rightHandSpeed * 1.4 + 0.5;
+          pVelocities[i3 + 2] += dzR * inv * fxState.rightHandSpeed * 1.4;
+        }
+
+        if (burstStrength > 0.05 && (i % 7 === 0)) {
+          pVelocities[i3] += (Math.random() - 0.5) * burstStrength * 2.2;
+          pVelocities[i3 + 1] += (Math.random() - 0.2) * burstStrength * 2.2;
+          pVelocities[i3 + 2] += (Math.random() - 0.5) * burstStrength * 2.2;
+        }
+
+        const springK = fxState.particleMode === 'fire' ? 7.5 : 9.5;
+        pVelocities[i3] += (tx - px) * springK * dt;
+        pVelocities[i3 + 1] += (ty - py) * springK * dt + (fxState.particleMode === 'fire' ? 0.65 * dt : 0);
+        pVelocities[i3 + 2] += (tz - pz) * springK * dt;
+
+        const damping = Math.pow(0.08, dt);
+        pVelocities[i3] *= damping;
+        pVelocities[i3 + 1] *= damping;
+        pVelocities[i3 + 2] *= damping;
+
+        px += pVelocities[i3] * dt;
+        py += pVelocities[i3 + 1] * dt;
+        pz += pVelocities[i3 + 2] * dt;
+
+        if (py < 0.02) {
+          py = 0.02;
+          pVelocities[i3 + 1] *= -0.4;
+        }
+
+        arr[i3] = px;
+        arr[i3 + 1] = py;
+        arr[i3 + 2] = pz;
+      }
+
+      posAttr.needsUpdate = true;
+    }
+
+    // 5. Фізика м'ячів і кубиків
+    const interactiveProps = [];
+    const propPalette = [0x38bdf8, 0xf472b6, 0x34d399, 0xfbbf24, 0xa78bfa];
+    const grabbedProps = { left: null, right: null };
+
+    function spawnInteractiveProp(type = 'ball') {
+      if (interactiveProps.length >= 16) {
+        const oldest = interactiveProps.shift();
+        if (grabbedProps.left === oldest) grabbedProps.left = null;
+        if (grabbedProps.right === oldest) grabbedProps.right = null;
+        scene.remove(oldest.mesh);
+      }
+
+      const radius = type === 'ball' ? 0.13 : 0.125;
+      const color = propPalette[Math.floor(Math.random() * propPalette.length)];
+      const geo = type === 'ball'
+        ? new THREE.SphereGeometry(radius, 20, 20)
+        : new THREE.BoxGeometry(radius * 2, radius * 2, radius * 2);
+
+      const mat = new THREE.MeshStandardMaterial({
+        color,
+        roughness: 0.25,
+        metalness: 0.35,
+        emissive: color,
+        emissiveIntensity: 0.22
+      });
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+
+      const sideOffset = (interactiveProps.length % 2 === 0 ? 1 : -1) * (0.28 + Math.random() * 0.42);
+      mesh.position.set(
+        sideOffset,
+        radius,
+        0.24 + (Math.random() - 0.5) * 0.35
+      );
+      scene.add(mesh);
+
+      interactiveProps.push({
+        type,
+        mesh,
+        radius,
+        vel: new THREE.Vector3(0, 0, 0),
+        angVel: new THREE.Vector3(0, 0, 0),
+        hitCooldown: 0,
+        grabbedBy: null,
+        grabCooldown: 0
+      });
+    }
+
+    function clearInteractiveProps() {
+      grabbedProps.left = null;
+      grabbedProps.right = null;
+      while (interactiveProps.length > 0) {
+        const item = interactiveProps.pop();
+        scene.remove(item.mesh);
+      }
+      fxState.hits = 0;
+      hitCounterEl.textContent = tr('actionsLabel', 0);
+    }
+
+    btnSpawnBall.addEventListener('click', () => spawnInteractiveProp('ball'));
+    btnSpawnCube.addEventListener('click', () => spawnInteractiveProp('cube'));
+    btnClearProps.addEventListener('click', clearInteractiveProps);
+
+    function isHandClosedOrReady(handLm) {
+      if (!handLm || handLm.length < 21) return true;
+      const wrist = handLm[0];
+      const tips = [8, 12, 16, 20];
+      let avgDist = 0;
+      for (const idx of tips) {
+        avgDist += Math.hypot(handLm[idx].x - wrist.x, handLm[idx].y - wrist.y);
+      }
+      avgDist /= tips.length;
+      return avgDist < 0.25;
+    }
+
+    const colliderIndices = [
+      { idx: 0, r: 0.16, boost: 1.5 },
+      { idx: 15, r: 0.16, boost: 2.0 },
+      { idx: 16, r: 0.16, boost: 2.0 },
+      { idx: 13, r: 0.09, boost: 1.3 },
+      { idx: 14, r: 0.09, boost: 1.3 },
+      { idx: 27, r: 0.13, boost: 1.7 },
+      { idx: 28, r: 0.13, boost: 1.7 }
+    ];
+    let prevColliderPositions = null;
+
+    function updatePhysicsProps(pts, dt, leftHandLm, rightHandLm) {
+      if (!pts || pts.length < 33 || dt <= 0) return;
+
+      const currentCols = colliderIndices.map((c) => ({
+        pos: pts[c.idx].clone(),
+        r: c.r,
+        boost: c.boost,
+        vel: new THREE.Vector3()
+      }));
+
+      const chestCenter = new THREE.Vector3().addVectors(pts[11], pts[12]).multiplyScalar(0.5).add(new THREE.Vector3(0, -0.15, 0));
+      currentCols.push({ pos: chestCenter, r: 0.21, boost: 1.1, vel: new THREE.Vector3() });
+
+      if (prevColliderPositions && prevColliderPositions.length === currentCols.length) {
+        for (let i = 0; i < currentCols.length; i++) {
+          currentCols[i].vel.subVectors(currentCols[i].pos, prevColliderPositions[i]).divideScalar(dt);
+          currentCols[i].vel.clampLength(0, 12);
+        }
+      }
+      prevColliderPositions = currentCols.map((c) => c.pos.clone());
+
+      const leftHandCol = currentCols[1];
+      const rightHandCol = currentCols[2];
+      const leftReady = isHandClosedOrReady(leftHandLm);
+      const rightReady = isHandClosedOrReady(rightHandLm);
+
+      const maxThrowDist = SAFE_THROW_RADIUS;
+      const g = fxState.gravityY;
+
+      for (let i = 0; i < interactiveProps.length; i++) {
+        const p = interactiveProps[i];
+        if (p.hitCooldown > 0) p.hitCooldown -= dt;
+        if (p.grabCooldown > 0) p.grabCooldown -= dt;
+
+        if (!p.grabbedBy && p.grabCooldown <= 0) {
+          const distL = p.mesh.position.distanceTo(leftHandCol.pos);
+          const distR = p.mesh.position.distanceTo(rightHandCol.pos);
+
+          if (!grabbedProps.left && distL < p.radius + 0.17 && leftReady) {
+            p.grabbedBy = 'left';
+            grabbedProps.left = p;
+            playHitSynth(620);
+          } else if (!grabbedProps.right && distR < p.radius + 0.17 && rightReady) {
+            p.grabbedBy = 'right';
+            grabbedProps.right = p;
+            playHitSynth(620);
+          }
+        }
+
+        if (p.grabbedBy) {
+          const isLeft = p.grabbedBy === 'left';
+          const handCol = isLeft ? leftHandCol : rightHandCol;
+          const handLm = isLeft ? leftHandLm : rightHandLm;
+          const handSpeed = handCol.vel.length();
+
+          const releasedByFingers = handLm && handLm.length >= 21 && !isHandClosedOrReady(handLm);
+          const thrownBySwing = !handLm && handSpeed > 2.5;
+
+          if (releasedByFingers || thrownBySwing) {
+            p.vel.copy(handCol.vel).multiplyScalar(0.55);
+            p.vel.y = Math.min(p.vel.y, 0.2);
+            p.vel.clampLength(0, 3.6);
+            p.angVel.set((Math.random() - 0.5) * 5, (Math.random() - 0.5) * 5, (Math.random() - 0.5) * 5);
+            p.grabbedBy = null;
+            p.grabCooldown = 0.55;
+            if (isLeft) grabbedProps.left = null;
+            else grabbedProps.right = null;
+            fxState.hits++;
+            hitCounterEl.textContent = tr('actionsLabel', fxState.hits);
+            playHitSynth(460);
+          } else {
+            const targetPos = handCol.pos.clone().add(new THREE.Vector3(0, -0.04, 0.02));
+            p.mesh.position.lerp(targetPos, 0.45);
+            p.vel.copy(handCol.vel);
+            p.mesh.rotation.y += 1.5 * dt;
+            continue;
+          }
+        }
+
+        p.vel.y += g * dt;
+        p.vel.multiplyScalar(Math.pow(0.86, dt));
+
+        p.mesh.position.addScaledVector(p.vel, dt);
+        p.mesh.rotation.x += p.angVel.x * dt;
+        p.mesh.rotation.y += p.angVel.y * dt;
+        p.mesh.rotation.z += p.angVel.z * dt;
+
+        if (p.mesh.position.y <= p.radius) {
+          p.mesh.position.y = p.radius;
+          if (Math.abs(p.vel.y) > 0.45) {
+            p.vel.y = Math.abs(p.vel.y) * 0.52;
+          } else {
+            p.vel.y = 0;
+          }
+          p.vel.x *= 0.82;
+          p.vel.z *= 0.82;
+          p.angVel.multiplyScalar(0.8);
+        }
+
+        const radialDist = Math.hypot(p.mesh.position.x, p.mesh.position.z);
+        const allowedDist = Math.max(0.25, maxThrowDist - p.radius);
+        if (radialDist > allowedDist) {
+          const nx = p.mesh.position.x / radialDist;
+          const nz = p.mesh.position.z / radialDist;
+          p.mesh.position.x = nx * allowedDist;
+          p.mesh.position.z = nz * allowedDist;
+          const vn = p.vel.x * nx + p.vel.z * nz;
+          if (vn > 0) {
+            p.vel.x -= 1.55 * vn * nx;
+            p.vel.z -= 1.55 * vn * nz;
+          }
+          p.vel.x *= 0.65;
+          p.vel.z *= 0.65;
+        }
+
+        if (p.mesh.position.y > 2.2) {
+          p.mesh.position.y = 2.2;
+          p.vel.y = -Math.abs(p.vel.y) * 0.5;
+        }
+
+        for (const col of currentCols) {
+          const diff = new THREE.Vector3().subVectors(p.mesh.position, col.pos);
+          const dist = diff.length();
+          const minDist = p.radius + col.r;
+
+          if (dist < minDist && dist > 1e-5) {
+            const normal = diff.divideScalar(dist);
+            p.mesh.position.copy(col.pos).addScaledVector(normal, minDist + 0.005);
+
+            const relVel = new THREE.Vector3().subVectors(p.vel, col.vel);
+            const sepVel = relVel.dot(normal);
+
+            if (sepVel < 0) {
+              const impulse = -1.55 * sepVel;
+              p.vel.addScaledVector(normal, impulse);
+              p.vel.addScaledVector(col.vel, 0.45 * col.boost);
+              p.vel.clampLength(0, 5.2);
+
+              if (p.hitCooldown <= 0) {
+                p.hitCooldown = 0.25;
+                fxState.hits++;
+                hitCounterEl.textContent = tr('actionsLabel', fxState.hits);
+                playHitSynth(p.type === 'ball' ? 520 : 340);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 6. Процедурний музичний біт
+    let audioCtx = null;
+    let nextBeatTime = 0;
+    let beatStep = 0;
+
+    function initAudioContext() {
+      if (!audioCtx) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextClass) {
+          audioCtx = new AudioContextClass();
+        }
+      }
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    }
+
+    function playHitSynth(freq = 440) {
+      if (!fxState.reactiveAudio || !audioCtx) return;
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.6, now + 0.09);
+
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    }
+
+    function triggerBeatStep(time, step, energy) {
+      if (!audioCtx) return;
+
+      if (step % 4 === 0) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(135 + energy * 45, time);
+        osc.frequency.exponentialRampToValueAtTime(38, time + 0.16);
+
+        gain.gain.setValueAtTime(0.24, time);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
+
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(time);
+        osc.stop(time + 0.19);
+      }
+
+      if (step % 2 === 1 || energy > 0.45) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(6500 + energy * 2500, time);
+        gain.gain.setValueAtTime(0.025 + energy * 0.03, time);
+        gain.gain.exponentialRampToValueAtTime(0.0005, time + 0.04);
+
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(time);
+        osc.stop(time + 0.045);
+      }
+
+      const scale = [130.81, 155.56, 174.61, 196.00, 233.08, 261.63, 311.13, 392.00];
+      const noteIdx = (step + Math.floor(energy * 5)) % scale.length;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = energy > 0.55 ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(scale[noteIdx], time);
+
+      gain.gain.setValueAtTime(0.05 + energy * 0.06, time);
+      gain.gain.exponentialRampToValueAtTime(0.001, time + 0.14);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(time);
+      osc.stop(time + 0.15);
+    }
+
+    function updateReactiveAudio() {
+      if (!fxState.reactiveAudio || !audioCtx) return;
+      const bpm = 95 + fxState.motionEnergy * 70;
+      const stepDuration = 60 / bpm / 2;
+
+      while (nextBeatTime < audioCtx.currentTime + 0.1) {
+        triggerBeatStep(nextBeatTime, beatStep, fxState.motionEnergy);
+        nextBeatTime += stepDuration;
+        beatStep = (beatStep + 1) % 16;
+      }
+    }
+
+    btnReactiveEnv.addEventListener('click', () => {
+      fxState.reactiveEnv = !fxState.reactiveEnv;
+      btnReactiveEnv.textContent = fxState.reactiveEnv ? tr('envOn') : tr('envOff');
+      btnReactiveEnv.className = fxState.reactiveEnv
+        ? 'px-2 py-1 rounded-lg text-[11px] font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 transition text-left truncate'
+        : 'px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700 transition text-left truncate';
+    });
+
+    btnReactiveAudio.addEventListener('click', () => {
+      fxState.reactiveAudio = !fxState.reactiveAudio;
+      if (fxState.reactiveAudio) {
+        initAudioContext();
+        nextBeatTime = audioCtx ? audioCtx.currentTime + 0.05 : 0;
+        btnReactiveAudio.textContent = tr('audioOn');
+        btnReactiveAudio.className = 'px-2 py-1 rounded-lg text-[11px] font-medium bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-500/50 transition text-left truncate';
+      } else {
+        btnReactiveAudio.textContent = tr('audioOff');
+        btnReactiveAudio.className = 'px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700 transition text-left truncate';
+      }
+    });
+
+    // 7. Швидкість рухів та реактивне оточення
+    let prevPtsForVelocity = null;
+    const _calmRimColor = new THREE.Color(0x38bdf8);
+    const _fastRimColor = new THREE.Color(0xf43f5e);
+    const _calmBgColor = new THREE.Color(0x090d16);
+    const _fastBgColor = new THREE.Color(0x1b0b2e);
+
+    function updateMotionAndEnvironment(pts, dt, elapsed) {
+      if (!pts || pts.length < 33 || dt <= 0) return;
+
+      if (prevPtsForVelocity) {
+        const dL = pts[15].distanceTo(prevPtsForVelocity[15]) / dt;
+        const dR = pts[16].distanceTo(prevPtsForVelocity[16]) / dt;
+        const dHead = pts[0].distanceTo(prevPtsForVelocity[0]) / dt;
+
+        fxState.leftHandSpeed = THREE.MathUtils.lerp(fxState.leftHandSpeed, dL, 0.35);
+        fxState.rightHandSpeed = THREE.MathUtils.lerp(fxState.rightHandSpeed, dR, 0.35);
+
+        const rawSpeed = Math.max(dL, dR) * 0.75 + dHead * 0.25;
+        const targetEnergy = THREE.MathUtils.clamp((rawSpeed - 0.25) / 2.6, 0, 1);
+        fxState.motionEnergy = THREE.MathUtils.lerp(fxState.motionEnergy, targetEnergy, 0.14);
+      }
+      prevPtsForVelocity = pts.map((p) => p.clone());
+
+      sharedShaderUniforms.uTime.value = elapsed;
+      sharedShaderUniforms.uEnergy.value = fxState.motionEnergy;
+
+      const pct = Math.round(fxState.motionEnergy * 100);
+      energyBadge.textContent = `⚡ ${pct}%`;
+      energyBar.style.width = `${pct}%`;
+
+      if (fxState.reactiveEnv) {
+        const e = fxState.motionEnergy;
+        rimLight.color.lerpColors(_calmRimColor, _fastRimColor, e);
+        rimLight.intensity = 1.2 + e * 2.2;
+        scene.background.lerpColors(_calmBgColor, _fastBgColor, e);
+        scene.fog.color.copy(scene.background);
+
+        arenaRingMat.color.copy(rimLight.color);
+        arenaRing.scale.setScalar(1.0 + e * 0.14 + Math.sin(elapsed * (3 + e * 8)) * 0.02);
+
+        fxState.gravityY = THREE.MathUtils.lerp(-9.8, -1.5, e);
+        gravityReadout.textContent = `G: ${fxState.gravityY.toFixed(1)}`;
+
+        bgDustMat.color.copy(rimLight.color);
+        bgDustPoints.rotation.y += (0.08 + e * 0.85) * dt;
+      } else {
+        fxState.gravityY = -9.8;
+        gravityReadout.textContent = 'G: -9.8';
+        rimLight.color.copy(_calmRimColor);
+        scene.background.copy(_calmBgColor);
+        scene.fog.color.copy(_calmBgColor);
+      }
+    }
+
+    // 8. 3D-скелет
+    const skeletonGroup = new THREE.Group();
+    scene.add(skeletonGroup);
+
+    const jointDots = [];
+    for (let i = 0; i < 33; i++) {
+      const dot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.02, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0x34d399 })
+      );
+      skeletonGroup.add(dot);
+      jointDots.push(dot);
+    }
+
+    const BONE_PAIRS = [
+      [11, 12], [11, 23], [12, 24], [23, 24],
+      [11, 13], [13, 15], [12, 14], [14, 16],
+      [23, 25], [25, 27], [27, 29], [27, 31],
+      [24, 26], [26, 28], [28, 30], [28, 32]
+    ];
+
+    const boneLines = BONE_PAIRS.map(() => {
+      const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x22d3ee }));
+      skeletonGroup.add(line);
+      return line;
+    });
+
+    function updateSkeletonOverlay(worldPts) {
+      if (!worldPts || worldPts.length < 33) {
+        skeletonGroup.visible = false;
+        return;
+      }
+      skeletonGroup.visible = true;
+      for (let i = 0; i < 33; i++) {
+        jointDots[i].position.copy(worldPts[i]);
+      }
+      for (let i = 0; i < BONE_PAIRS.length; i++) {
+        const [a, b] = BONE_PAIRS[i];
+        const attr = boneLines[i].geometry.getAttribute('position');
+        attr.setXYZ(0, worldPts[a].x, worldPts[a].y, worldPts[a].z);
+        attr.setXYZ(1, worldPts[b].x, worldPts[b].y, worldPts[b].z);
+        attr.needsUpdate = true;
+      }
+    }
+
+    // 9. Перетворення координат та поза персонажа
+    function lmToWorld(lm) {
+      const z = Math.max(-0.4, Math.min(0.4, lm.z || 0));
+      return new THREE.Vector3(
+        -(lm.x - 0.5) * 1.9,
+        -(lm.y - 0.5) * 1.7 + 1.0,
+        -z * 1.0
+      );
+    }
+
+    function stabilizeLandmarks(rawWorld) {
+      const pts = rawWorld.map((v) => v.clone());
+      const lSh = pts[11];
+      const rSh = pts[12];
+      const midSh = new THREE.Vector3().addVectors(lSh, rSh).multiplyScalar(0.5);
+
+      const hipsVisible = pts[23] && pts[24] && pts[23].y > 0.15 && pts[23].y < 1.25;
+      if (!hipsVisible) {
+        const hipY = Math.max(0.75, midSh.y - 0.44);
+        pts[23] = new THREE.Vector3(midSh.x + 0.10, hipY, midSh.z);
+        pts[24] = new THREE.Vector3(midSh.x - 0.10, hipY, midSh.z);
+        pts[25] = new THREE.Vector3(pts[23].x, hipY - 0.38, midSh.z + 0.02);
+        pts[26] = new THREE.Vector3(pts[24].x, hipY - 0.38, midSh.z + 0.02);
+        pts[27] = new THREE.Vector3(pts[23].x, 0.06, midSh.z);
+        pts[28] = new THREE.Vector3(pts[24].x, 0.06, midSh.z);
+        pts[29] = pts[27].clone().add(new THREE.Vector3(0, 0, -0.04));
+        pts[30] = pts[28].clone().add(new THREE.Vector3(0, 0, -0.04));
+        pts[31] = pts[27].clone().add(new THREE.Vector3(0, 0, 0.14));
+        pts[32] = pts[28].clone().add(new THREE.Vector3(0, 0, 0.14));
+      }
+
+      if (!smoothedPose) {
+        smoothedPose = pts.map((v) => v.clone());
+      } else {
+        for (let i = 0; i < pts.length; i++) {
+          smoothedPose[i].lerp(pts[i], 0.35);
+        }
+      }
+      return smoothedPose;
+    }
+
+    function createNeutralPose() {
+      const lm = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
+      const hipY = 0.56;
+      const shY = hipY - 0.24;
+
+      lm[23] = { x: 0.45, y: hipY, z: 0 };
+      lm[24] = { x: 0.55, y: hipY, z: 0 };
+      lm[11] = { x: 0.41, y: shY, z: 0 };
+      lm[12] = { x: 0.59, y: shY, z: 0 };
+
+      lm[0] = { x: 0.5, y: shY - 0.13, z: -0.05 };
+      lm[7] = { x: 0.465, y: shY - 0.13, z: 0.01 };
+      lm[8] = { x: 0.535, y: shY - 0.13, z: 0.01 };
+
+      lm[13] = { x: 0.35, y: shY + 0.11, z: -0.04 };
+      lm[15] = { x: 0.31, y: shY + 0.24, z: -0.06 };
+      lm[14] = { x: 0.65, y: shY + 0.11, z: -0.04 };
+      lm[16] = { x: 0.69, y: shY + 0.24, z: -0.06 };
+
+      lm[25] = { x: 0.45, y: hipY + 0.21, z: 0 };
+      lm[27] = { x: 0.45, y: 0.88, z: 0 };
+      lm[29] = { x: 0.45, y: 0.89, z: 0.04 };
+      lm[31] = { x: 0.45, y: 0.90, z: -0.08 };
+
+      lm[26] = { x: 0.55, y: hipY + 0.21, z: 0 };
+      lm[28] = { x: 0.55, y: 0.88, z: 0 };
+      lm[30] = { x: 0.55, y: 0.89, z: 0.04 };
+      lm[32] = { x: 0.55, y: 0.90, z: -0.08 };
+
+      return lm.map(lmToWorld);
+    }
+
+    function updateFoot(foot, ankle, heel, toe) {
+      foot.joint.position.copy(ankle);
+      const fwd = new THREE.Vector3().subVectors(toe, heel);
+      if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, 0.2);
+      fwd.normalize();
+      const pos = ankle.clone().addScaledVector(fwd, 0.06).add(new THREE.Vector3(0, -0.02, 0));
+      foot.mesh.position.copy(pos);
+      foot.mesh.lookAt(pos.clone().add(fwd));
+    }
+
+    function updateHand(hand, wrist, elbow, handLm, isLeft) {
+      hand.palmJoint.position.copy(wrist);
+      const dir = new THREE.Vector3().subVectors(wrist, elbow);
+      if (dir.lengthSq() < 1e-6) dir.set(isLeft ? 0.3 : -0.3, -0.8, 0.2);
+      dir.normalize();
+
+      const palmPos = wrist.clone().addScaledVector(dir, 0.028);
+      hand.palmMesh.position.copy(palmPos);
+      hand.palmMesh.lookAt(palmPos.clone().add(dir));
+
+      const basePos = wrist.clone().addScaledVector(dir, 0.008);
+      hand.palmBasePlate.position.copy(basePos);
+      hand.palmBasePlate.lookAt(basePos.clone().add(dir));
+
+      const isHolding = (isLeft && grabbedProps.left !== null) || (!isLeft && grabbedProps.right !== null);
+
+      if (handLm && handLm.length >= 21) {
+        const w0 = handLm[0];
+        const toHand = (p) =>
+          wrist.clone().addScaledVector(dir, 0.012).add(
+            new THREE.Vector3(
+              -(p.x - w0.x) * 0.22,
+              -(p.y - w0.y) * 0.22,
+              -Math.max(-0.18, Math.min(0.18, (p.z - w0.z) * 0.16))
+            )
+          );
+        const bases = [1, 5, 9, 13, 17];
+        for (let f = 0; f < 5; f++) {
+          const b = bases[f];
+          const basePt = toHand(handLm[b]);
+          if (hand.knuckles[f]) hand.knuckles[f].position.copy(basePt);
+          const chain = [basePt, toHand(handLm[b + 1]), toHand(handLm[b + 2]), toHand(handLm[b + 3])];
+          for (let s = 0; s < 3; s++) {
+            alignSegment(hand.fingers[f][s].seg, hand.fingers[f][s].joint, chain[s], chain[s + 1]);
+          }
+        }
+        return;
+      }
+
+      const sign = isLeft ? 1 : -1;
+      const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0));
+      if (right.lengthSq() < 1e-5) right.set(1, 0, 0);
+      right.normalize();
+      const palmNormal = new THREE.Vector3().crossVectors(right, dir).normalize();
+
+      const curlAmount = isHolding ? 0.85 : 0.22;
+      const fingerOffsets = [-0.026, -0.014, 0.0, 0.014, 0.025];
+      const segLengths = [0.016, 0.013, 0.010];
+
+      for (let f = 0; f < 5; f++) {
+        const spread = fingerOffsets[f] * sign;
+        const knucklePos = wrist.clone()
+          .addScaledVector(dir, f === 0 ? 0.016 : 0.052)
+          .addScaledVector(right, spread);
+
+        if (hand.knuckles[f]) hand.knuckles[f].position.copy(knucklePos);
+
+        let cur = knucklePos.clone();
+        let fDir = dir.clone()
+          .addScaledVector(right, (f - 2) * 0.14 * sign)
+          .addScaledVector(palmNormal, -curlAmount * 0.35)
+          .normalize();
+
+        for (let s = 0; s < 3; s++) {
+          const bendAngle = curlAmount * (0.45 + s * 0.35) * (f === 0 ? 0.65 : 1.0);
+          fDir = fDir.clone()
+            .addScaledVector(palmNormal, -bendAngle * 0.38)
+            .addScaledVector(right, f === 0 ? -0.18 * sign * (1 - curlAmount) : 0)
+            .normalize();
+          const nxt = cur.clone().addScaledVector(fDir, segLengths[s] * (f === 0 ? 0.82 : 1.0));
+          alignSegment(hand.fingers[f][s].seg, hand.fingers[f][s].joint, cur, nxt);
+          cur = nxt;
+        }
+      }
+    }
+
+    function applyPose(pts, leftHandLm, rightHandLm) {
+      const nose = pts[0];
+      const lEar = pts[7];
+      const rEar = pts[8];
+      const lSh = pts[11];
+      const rSh = pts[12];
+      const lElb = pts[13];
+      const rElb = pts[14];
+      const lWr = pts[15];
+      const rWr = pts[16];
+      const lHip = pts[23];
+      const rHip = pts[24];
+      const lKnee = pts[25];
+      const rKnee = pts[26];
+      const lAnk = pts[27];
+      const rAnk = pts[28];
+      const lHeel = pts[29] || lAnk;
+      const rHeel = pts[30] || rAnk;
+      const lToe = pts[31] || lAnk.clone().add(new THREE.Vector3(0, -0.04, 0.14));
+      const rToe = pts[32] || rAnk.clone().add(new THREE.Vector3(0, -0.04, 0.14));
+
+      const midSh = new THREE.Vector3().addVectors(lSh, rSh).multiplyScalar(0.5);
+      const midHip = new THREE.Vector3().addVectors(lHip, rHip).multiplyScalar(0.5);
+
+      pelvisGroup.position.copy(midHip);
+      torsoGroup.position.lerpVectors(midHip, midSh, 0.62);
+
+      const up = new THREE.Vector3().subVectors(midSh, midHip);
+      if (up.lengthSq() < 1e-5) up.set(0, 1, 0);
+      else up.normalize();
+
+      const shAxis = new THREE.Vector3().subVectors(lSh, rSh);
+      const fwd = new THREE.Vector3().crossVectors(shAxis, up);
+      if (fwd.lengthSq() < 1e-5) fwd.set(0, 0, 1);
+      else fwd.normalize();
+      const right = new THREE.Vector3().crossVectors(up, fwd).normalize();
+
+      const basis = new THREE.Matrix4().makeBasis(right, up, fwd);
+      torsoGroup.quaternion.setFromRotationMatrix(basis);
+      pelvisGroup.quaternion.setFromRotationMatrix(basis);
+
+      spineMesh.position.lerpVectors(midHip, midSh, 0.5);
+      spineMesh.scale.y = Math.max(0.2, midSh.distanceTo(midHip)) / 0.44;
+      spineMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+
+      headGroup.position.copy(nose).add(new THREE.Vector3(0, 0.03, -0.02));
+      if (lEar && rEar) {
+        const earAxis = new THREE.Vector3().subVectors(lEar, rEar).normalize();
+        const midEar = new THREE.Vector3().addVectors(lEar, rEar).multiplyScalar(0.5);
+        const hFwd = new THREE.Vector3().subVectors(nose, midEar).normalize();
+        const hUp = new THREE.Vector3().crossVectors(hFwd, earAxis).normalize();
+        const hRight = new THREE.Vector3().crossVectors(hUp, hFwd).normalize();
+        headGroup.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(hRight, hUp, hFwd));
+      }
+
+      alignSegment(lUpperArm.seg, lUpperArm.joint, lSh, lElb);
+      alignSegment(rUpperArm.seg, rUpperArm.joint, rSh, rElb);
+      alignSegment(lForeArm.seg, lForeArm.joint, lElb, lWr);
+      alignSegment(rForeArm.seg, rForeArm.joint, rElb, rWr);
+
+      updateHand(lHand, lWr, lElb, leftHandLm, true);
+      updateHand(rHand, rWr, rElb, rightHandLm, false);
+
+      alignSegment(lThigh.seg, lThigh.joint, lHip, lKnee);
+      alignSegment(rThigh.seg, rThigh.joint, rHip, rKnee);
+      alignSegment(lShin.seg, lShin.joint, lKnee, lAnk);
+      alignSegment(rShin.seg, rShin.joint, rKnee, rAnk);
+
+      updateFoot(lFoot, lAnk, lHeel, lToe);
+      updateFoot(rFoot, rAnk, rHeel, rToe);
+    }
+
+    function draw2DSkeleton(poseLm, handsList) {
+      const w = skeletonCanvas.width;
+      const h = skeletonCanvas.height;
+      skeletonCtx.clearRect(0, 0, w, h);
+
+      if (poseLm && poseLm.length > 0) {
+        skeletonCtx.strokeStyle = '#38bdf8';
+        skeletonCtx.lineWidth = 2;
+        for (const [a, b] of BONE_PAIRS) {
+          if (poseLm[a] && poseLm[b]) {
+            skeletonCtx.beginPath();
+            skeletonCtx.moveTo(poseLm[a].x * w, poseLm[a].y * h);
+            skeletonCtx.lineTo(poseLm[b].x * w, poseLm[b].y * h);
+            skeletonCtx.stroke();
+          }
+        }
+        skeletonCtx.fillStyle = '#f472b6';
+        for (const p of poseLm) {
+          skeletonCtx.beginPath();
+          skeletonCtx.arc(p.x * w, p.y * h, 2.5, 0, Math.PI * 2);
+          skeletonCtx.fill();
+        }
+      }
+
+      if (handsList && handsList.length > 0) {
+        const chains = [
+          [0, 1, 2, 3, 4],
+          [0, 5, 6, 7, 8],
+          [0, 9, 10, 11, 12],
+          [0, 13, 14, 15, 16],
+          [0, 17, 18, 19, 20]
+        ];
+        skeletonCtx.strokeStyle = '#34d399';
+        skeletonCtx.lineWidth = 1.8;
+        for (const hand of handsList) {
+          for (const ch of chains) {
+            skeletonCtx.beginPath();
+            ch.forEach((idx, i) => {
+              const pt = hand[idx];
+              if (!pt) return;
+              if (i === 0) skeletonCtx.moveTo(pt.x * w, pt.y * h);
+              else skeletonCtx.lineTo(pt.x * w, pt.y * h);
+            });
+            skeletonCtx.stroke();
+          }
+          skeletonCtx.fillStyle = '#fde047';
+          for (const pt of hand) {
+            if (!pt) continue;
+            skeletonCtx.beginPath();
+            skeletonCtx.arc(pt.x * w, pt.y * h, 2.2, 0, Math.PI * 2);
+            skeletonCtx.fill();
+          }
+        }
+      }
+    }
+
+    // 10. MediaPipe та камера
+    let poseLandmarker = null;
+    let handLandmarker = null;
+    let mpReady = false;
+    let activeStream = null;
+
+    async function createHandTracker(vision, delegate) {
+      return HandLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath:
+            'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+          delegate
+        },
+        runningMode: 'VIDEO',
+        numHands: 2,
+        minHandDetectionConfidence: 0.25,
+        minHandPresenceConfidence: 0.25,
+        minTrackingConfidence: 0.25
+      });
+    }
+
+    async function initTrackers() {
+      try {
+        setStatus('loading', 'loadingModels');
+        const vision = await FilesetResolver.forVisionTasks(
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
+        );
+
+        poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath:
+              'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+            delegate: 'GPU'
+          },
+          runningMode: 'VIDEO',
+          numPoses: 1,
+          minPoseDetectionConfidence: 0.3,
+          minPosePresenceConfidence: 0.3,
+          minTrackingConfidence: 0.3
+        });
+
+        try {
+          handLandmarker = await createHandTracker(vision, 'GPU');
+        } catch (gpuHandErr) {
+          console.warn('HandLandmarker GPU fallback to CPU:', gpuHandErr);
+          handLandmarker = await createHandTracker(vision, 'CPU');
+        }
+
+        mpReady = true;
+        hideBanner();
+      } catch (err) {
+        console.warn('MediaPipe error:', err);
+        setStatus('idle', 'modelsUnavailable');
+      }
+    }
+
+    async function startCamera() {
+      try {
+        hideBanner();
+        if (activeStream) {
+          activeStream.getTracks().forEach((t) => t.stop());
+          activeStream = null;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error(tr('camUnavailable'));
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+          audio: false
+        });
+        activeStream = stream;
+        videoEl.srcObject = stream;
+        await videoEl.play();
+
+        skeletonCanvas.width = videoEl.videoWidth || 640;
+        skeletonCanvas.height = videoEl.videoHeight || 480;
+        setStatus('active', 'camConnected');
+      } catch (err) {
+        console.warn('Camera error:', err);
+        setStatus('idle', 'camFallback');
+        showBanner(err.message || tr('camError'));
+      }
+    }
+
+    btnToggleCam.addEventListener('click', () => startCamera());
+    btnResetView.addEventListener('click', () => {
+      camera3D.position.copy(defaultCamPos);
+      controls.target.copy(defaultCamTarget);
+      controls.update();
+      updateResponsiveLayout();
+    });
+
+    // 11. Цикл рендеру
+    let lastVideoTime = -1;
+    let frames = 0;
+    let fpsStart = performance.now();
+    const t0 = performance.now();
+    let prevFrameTime = t0;
+    const neutralPose = createNeutralPose();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const now = performance.now();
+      const dt = Math.min(0.05, (now - prevFrameTime) * 0.001);
+      prevFrameTime = now;
+      const elapsed = (now - t0) * 0.001;
+
+      frames++;
+      if (now - fpsStart >= 500) {
+        fpsBadge.textContent = `${Math.round((frames * 1000) / (now - fpsStart))} FPS`;
+        frames = 0;
+        fpsStart = now;
+      }
+
+      let usedLive = false;
+      let leftHand = null;
+      let rightHand = null;
+      let activeWorldPts = null;
+
+      if (mpReady && videoEl.readyState >= 2 && videoEl.currentTime !== lastVideoTime) {
+        lastVideoTime = videoEl.currentTime;
+        try {
+          const poseRes = poseLandmarker ? poseLandmarker.detectForVideo(videoEl, now) : null;
+          const handRes = handLandmarker ? handLandmarker.detectForVideo(videoEl, now) : null;
+
+          const rawPose = poseRes?.landmarks?.[0] || null;
+          const handsList = handRes?.landmarks || [];
+
+          draw2DSkeleton(rawPose, handsList);
+
+          const basePts = rawPose && rawPose.length >= 33
+            ? stabilizeLandmarks(rawPose.map(lmToWorld))
+            : (smoothedPose || neutralPose);
+
+          if (handsList.length > 0) {
+            const assigned = handsList.map((hLm) => {
+              const w0 = hLm[0];
+              const worldWrist = new THREE.Vector3(
+                -(w0.x - 0.5) * 1.9,
+                -(w0.y - 0.5) * 1.7 + 1.0,
+                -Math.max(-0.4, Math.min(0.4, w0.z || 0)) * 1.0
+              );
+              const distL = worldWrist.distanceTo(basePts[15]);
+              const distR = worldWrist.distanceTo(basePts[16]);
+              return { hLm, worldWrist, distL, distR };
+            });
+
+            if (assigned.length === 1) {
+              const item = assigned[0];
+              if (item.distL <= item.distR) leftHand = item.hLm;
+              else rightHand = item.hLm;
+            } else {
+              assigned.sort((a, b) => a.worldWrist.x - b.worldWrist.x);
+              rightHand = assigned[0].hLm;
+              leftHand = assigned[1].hLm;
+            }
+          }
+
+          if (rawPose && rawPose.length >= 33) {
+            activeWorldPts = basePts;
+            hasLivePose = true;
+            lastLiveTime = now;
+            usedLive = true;
+            setStatus('active', 'trackingActive', handsList.length);
+          } else if (handsList.length > 0) {
+            activeWorldPts = basePts;
+            hasLivePose = true;
+            lastLiveTime = now;
+            usedLive = true;
+            setStatus('active', 'handDetected', handsList.length);
+          }
+        } catch (err) {
+          console.error('Frame error:', err);
+        }
+      }
+
+      if (!usedLive) {
+        activeWorldPts = hasLivePose && smoothedPose && (now - lastLiveTime <= 1500)
+          ? smoothedPose
+          : neutralPose;
+      }
+
+      if (activeWorldPts) {
+        updateSkeletonOverlay(activeWorldPts);
+        applyPose(activeWorldPts, leftHand, rightHand);
+        updateMotionAndEnvironment(activeWorldPts, dt, elapsed);
+        updateBodyParticles(activeWorldPts, dt, elapsed);
+        updatePhysicsProps(activeWorldPts, dt, leftHand, rightHand);
+        updateReactiveAudio();
+      }
+
+      controls.update();
+      renderer.render(scene, camera3D);
+    }
+
+    window.addEventListener('resize', updateResponsiveLayout);
+    window.addEventListener('orientationchange', () => {
+      setTimeout(updateResponsiveLayout, 120);
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', positionFxPanelResponsive);
+    }
+
+    window.addEventListener('load', async () => {
+      applyLanguage(langSelect.value || 'en');
+      updateResponsiveLayout();
+      animate();
+      await initTrackers();
+      await startCamera();
+    });
+  </script>
+</body>
+</html>
